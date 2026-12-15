@@ -109,6 +109,7 @@ See the [shared local and Adaption classifier pipeline](scripts/ai/classifier_pi
 - [x] Add catalogue autocomplete for drug, generic name, strength, and form.
 - [x] Show a pharmacist medicine reference with Gemini summaries, sources, and dosing from verified product labels.
 - [x] Search the India medicines dataset for the names, ingredients and pack details of unlisted products.
+- [x] Interpret uncertain medicine names with Gemini and search for possible product and ingredient matches for pharmacist verification.
 - [x] Define the claim response and pharmacist approval request fields for backend integration.
 - [x] Require the pharmacist to independently count the prescription's medicine lines before unlocking the extracted rows.
 - [x] Review one medicine at a time on mobile, tablet, and desktop, preserving source row numbers, safety flags, and catalogue drafts. See the [pharmacist integration notes](frontend/src/pharmacist/DESIGN.md).

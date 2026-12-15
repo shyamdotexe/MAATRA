@@ -151,7 +151,7 @@ The request uses only the catalogue ID. The lookup sends no prescription fields,
 
 ## `POST /api/pharmacist/catalogue/search`
 
-Send the pharmacist bearer key and a JSON body with a `name` field. This local search returns up to eight name prefix matches from the India medicines CSV, with the recorded composition, manufacturer and pack size. Results are for manual identification and do not become approval catalogue entries.
+Send the pharmacist bearer key and a JSON body with a `name` field. Gemini interprets the supplied medicine name and suggests possible search terms. The server searches the India medicines CSV by product name, similar spelling and ingredient, and returns up to eight possible matches with their recorded composition, manufacturer, pack size and match reason. Only the supplied name is sent to Gemini. A 503 response indicates the interpreter or dataset is unavailable. Results require pharmacist verification and do not become approval catalogue entries.
 
 ## `POST /api/pharmacist/approve`
 
