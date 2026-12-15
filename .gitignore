@@ -9,6 +9,7 @@ venv/
 # Node / Vite
 node_modules/
 dist/
+dist-android/
 .vite/
 
 # Environment files

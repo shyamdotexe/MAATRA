@@ -1,0 +1,25 @@
+.android-demo-label {
+  padding: max(6px, env(safe-area-inset-top)) 12px 6px;
+  text-align: center;
+  font-size: .85rem;
+  background: var(--maatra-secondary);
+  color: var(--maatra-ink);
+}
+
+.android-demo-label ~ .patient-shell {
+  min-height: 0;
+}
+
+.android-demo-label ~ .demo-clock {
+  position: static;
+  margin: 0 auto 16px;
+  width: min(100% - 24px, 450px);
+}
+
+.android-demo-button {
+  width: min(100%, 260px);
+  height: auto;
+  gap: 8px;
+  padding: 16px;
+  text-align: center;
+}

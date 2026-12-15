@@ -1,0 +1,5 @@
+{
+  "appId": "org.maatra.patient",
+  "appName": "MAATRA",
+  "webDir": "dist-android"
+}

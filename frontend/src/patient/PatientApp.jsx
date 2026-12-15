@@ -16,6 +16,7 @@ const languageKey = 'maatra-patient-language';
 const handoffKey = 'maatra-patient-handoff';
 const maxPhotoSize = 8 * 1024 * 1024;
 const supportedPhotos = ['image/jpeg', 'image/png', 'image/webp'];
+const sampleLabels = { en: 'Open sample routine', ta: 'மாதிரி அட்டவணையைத் திற', hi: 'नमूना दिनचर्या खोलें' };
 const barriers = {
   stopped: { label: 'Routine stopped', clip: 'state_stop' },
   rejected: { label: 'Prescription needs review', clip: 'state_rejected' },
@@ -29,7 +30,7 @@ function savedLanguage() {
   } catch { return null; }
 }
 
-export default function PatientApp() {
+export default function PatientApp({ sampleOnly = false }) {
   const { search } = useLocation();
   const demo = useMocks && isDemoClockEnabled(search);
   const [language, setLanguage] = useState(savedLanguage);
@@ -94,7 +95,7 @@ export default function PatientApp() {
     setSelectingLanguage(false);
     if (barrier) say(code, [barrier.clip]);
     else if (result) say(code, [result.claim_token ? 'state_pending_qr' : 'patient_upload_sent']);
-    else if (!activeRoutine) scanPrompt(code);
+    else if (!activeRoutine && !sampleOnly) scanPrompt(code);
   }
 
   function selectPhoto(file) {
@@ -169,7 +170,7 @@ export default function PatientApp() {
         <div className="patient-toolbar">
           <BrandMark />
           <div className="patient-actions">
-            {demo && !choosing && !photo && !result && !activeRoutine && !barrier && status !== 'loading' &&
+            {demo && !sampleOnly && !choosing && !photo && !result && !activeRoutine && !barrier && status !== 'loading' &&
               <button className="patient-button patient-tool" type="button" aria-label="Open demo routine" onClick={openExample}>
                 <FlaskConical size={22} aria-hidden="true" />
               </button>}
@@ -194,6 +195,12 @@ export default function PatientApp() {
           activeRoutine ? <RoutineScreen key={routine.envelope.signature} routine={routine} language={language}
             speak={say} stopAudio={player.stop} record={record} undo={undo} demo={demo} /> :
           status === 'loading' ? <section className="patient-stage" aria-label="Checking saved routine" aria-busy="true" /> :
+          sampleOnly ? <section className="patient-stage">
+            <button className="patient-button patient-primary android-demo-button" type="button" onClick={openExample}>
+              <FlaskConical size={26} aria-hidden="true" />
+              {sampleLabels[language]}
+            </button>
+          </section> :
           <EmptyScanScreen language={language} photo={photo} sending={sending} failed={failed}
             onSelect={selectPhoto} onRetake={returnToScan} onSend={sendPhoto} onSpeak={() => scanPrompt()} />}
         {audioFailed && <p className="sr-only" role="status">Audio could not play. Tap the speaker to try again.</p>}
