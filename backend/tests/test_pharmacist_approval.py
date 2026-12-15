@@ -1,192 +1,169 @@
+import hashlib
 import json
 import os
+import sqlite3
+import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
 
-from backend.app.db.base import get_upload_status, save_upload
-from backend.app.safety_gate.validator import catalog
+from backend.app.db.base import save_upload
+from backend.app.schemas.prescription import ApprovalRow, GeminiRxExtraction, MedicineExtraction
+from backend.app.safety_gate.approval import ApprovalError, approved_slots, json_text
 from backend.crypto.signer import generate_keypair
 from backend.main import app
+from scripts.ai.triage_secondary import CONFLICT, VALID
 
 
-class PharmacistApprovalApiTest(unittest.TestCase):
+class ApprovalWorkflowTest(unittest.TestCase):
     def setUp(self):
-        self.temporary_directory = TemporaryDirectory()
-        self.addCleanup(self.temporary_directory.cleanup)
-        database_path = Path(self.temporary_directory.name) / "approval.sqlite3"
-        self.database_environment = patch.dict(
-            os.environ,
-            DATABASE_URL=f"sqlite:///{database_path.as_posix()}",
-        )
-        self.database_environment.start()
-        self.addCleanup(self.database_environment.stop)
-        self.client = TestClient(app)
-        self.private_key, self.public_key = generate_keypair()
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "test.db"
+        private, self.public = generate_keypair()
+        self.headers = {"Authorization": f"Bearer {'a' * 32}"}
+        self.other = {"Authorization": f"Bearer {'b' * 32}"}
+        self.enterContext(patch.dict(os.environ, {
+            "DATABASE_URL": f"sqlite:///{self.path}",
+            "MAATRA_PHARMACIST_KEYS": json.dumps({"reviewer-a": "a" * 32, "reviewer-b": "b" * 32}),
+            "ED25519_PRIVATE_KEY_HEX": private, "ED25519_PUBLIC_KEY_HEX": self.public,
+        }))
+        self.client = self.enterContext(TestClient(app))
 
-    def create_pending_prescription(self, *, triage_flags=None):
-        drug = catalog()[0]
-        review_data = {
-            "upload_status": "success",
-            "is_handwritten": True,
-            "medicines": [
-                {
-                    "name": drug["brand_name"],
-                    "brand": drug["brand_name"],
-                    "strength": drug["strength"],
-                    "form": drug["form"],
-                    "raw_pattern": "1-0-1",
-                    "raw_frequency": "BD",
-                    "raw_instructions": "after food",
-                    "food_rule": "after food",
-                    "duration_days": 5,
-                    "bounding_boxes": [],
-                    "catalog_id": drug["id"],
-                    "crop_base64": "dGVzdC1jcm9w",
-                    "triage_flags": triage_flags or [],
-                    "requires_blind_entry": True,
-                }
-            ],
-        }
-        return (*save_upload("pending_review", review_data), drug)
+    def seed(self, *, blind=True, flags=()):
+        rx_id, claim_token = save_upload("pending_review", {
+            "is_handwritten": blind, "upload_status": "success", "medicines": [{
+                "brand": "Dolo 650", "strength": "650 mg", "form": "tablet", "raw_pattern": "1-0-1",
+                "raw_frequency": "BD", "duration_days": 5, "food_rule": "PC", "catalog_id": "drug_01",
+                "triage_flags": list(flags), "requires_blind_entry": blind, "crop_base64": "synthetic-crop",
+            }],
+        })
+        claim = {"rx_id": rx_id, "claim_token": claim_token}
+        row = {"row_number": 1, "catalog_id": "drug_01", "frequency": "1-0-1", "food_rule": "after_food",
+               "duration_days": 5, "dispensed_quantity": 10, "confirmed": True, "high_risk": False,
+               "slot_anchors": {"morning": {"scheduled_time": "08:30", "grace_minutes": 120},
+                                "night": {"scheduled_time": "20:30", "grace_minutes": 120}}}
+        return claim, {**claim, "medicine_count": 1, "medicines": [row]}
 
-    def approval_body(self, rx_id, claim_token, *, dispensed_quantity=10, confirmed=True):
-        drug = catalog()[0]
-        return {
-            "rx_id": rx_id,
-            "claim_token": claim_token,
-            "medicine_count": 1,
-            "medicines": [
-                {
-                    "row_number": 1,
-                    "catalog_id": drug["id"],
-                    "frequency": "BD",
-                    "food_rule": "after_food",
-                    "duration_days": 5,
-                    "dispensed_quantity": dispensed_quantity,
-                    "confirmed": confirmed,
-                    "high_risk": bool(drug["default_high_risk"]),
-                    "slot_anchors": {
-                        "morning": {
-                            "scheduled_time": "08:30",
-                            "grace_minutes": 120,
-                            "quantity": 1,
-                        },
-                        "night": {
-                            "scheduled_time": "20:30",
-                            "grace_minutes": 120,
-                            "quantity": 1,
-                        },
-                    },
-                }
-            ],
-        }
+    def test_owner_blind_gate_signed_plan_and_audit(self):
+        claim, payload = self.seed()
+        self.assertEqual(self.client.post("/api/pharmacist/claim", json=claim).status_code, 401)
+        self.assertEqual(self.client.post("/api/pharmacist/approve", json=payload, headers=self.headers).status_code, 403)
+        review = self.client.post("/api/pharmacist/claim", json=claim, headers=self.headers).json()["medicines"][0]
+        self.assertEqual(review["row_number"], 1)
+        self.assertFalse({"raw_pattern", "raw_frequency", "raw_instructions", "food_rule", "duration_days"} & review.keys())
+        self.assertEqual(review["adaption_triage"], {"status": "not_recorded", "label": None, "reason": None})
+        self.assertEqual(self.client.post("/api/pharmacist/claim", json=claim, headers=self.other).status_code, 403)
+        for patch_row in ({"frequency": "1-0-0"}, {"food_rule": "before_food"}, {"duration_days": 4},
+                          {"dispensed_quantity": 9}, {"confirmed": False}):
+            rejected = {**payload, "medicines": [{**payload["medicines"][0], **patch_row}]}
+            self.assertEqual(self.client.post("/api/pharmacist/approve", json=rejected, headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.post("/api/pharmacist/approve", json={**payload, "medicine_count": 2}, headers=self.headers).status_code, 400)
+        self.assertEqual(self.client.get(f"/api/rx/{claim['rx_id']}/status").json()["signed_plan"], None)
+        payload["medicines"][0]["dispensed_quantity"] = 11
+        approved = self.client.post("/api/pharmacist/approve", json=payload, headers=self.headers)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        result = approved.json()
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.public)).verify(bytes.fromhex(result["signature"]), result["raw_payload"].encode())
+        self.assertEqual(result["surplus"], [{"row_number": 1, "required": 10, "dispensed": 11}])
+        again = self.client.post("/api/pharmacist/approve", json=payload, headers=self.headers)
+        self.assertEqual(again.json(), result)
+        rx = claim["rx_id"]
+        self.assertEqual(self.client.get(f"/api/rx/{rx}/status").json()["signed_plan"]["signature"], result["signature"])
+        for kind in ("card", "stickers"):
+            url = f"/api/rx/{rx}/pdf/{kind}"
+            pdf = self.client.get(url, headers=self.headers)
+            self.assertEqual(pdf.status_code, 200, pdf.text if pdf.status_code != 200 else "")
+            self.assertTrue(pdf.content.startswith(b"%PDF"))
+            self.assertEqual(self.client.get(url, headers=self.other).status_code, 404)
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT rx_id, reviewer_id, created_at, diff_json, prev_hash, entry_hash FROM audit_logs").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][5], hashlib.sha256(json_text(rows[0][:5]).encode()).hexdigest())
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("DELETE FROM audit_logs")
+        next_claim, next_payload = self.seed()
+        self.assertEqual(self.client.post("/api/pharmacist/claim", json=next_claim, headers=self.other).status_code, 200)
+        self.assertEqual(self.client.post("/api/pharmacist/approve", json=next_payload, headers=self.other).status_code, 200)
+        with closing(sqlite3.connect(self.path)) as db:
+            previous = db.execute("SELECT prev_hash FROM audit_logs WHERE rx_id = ?", (next_claim["rx_id"],)).fetchone()
+            self.assertEqual(previous, (rows[0][5],))
 
-    def claim(self, rx_id, claim_token):
-        return self.client.post(
-            "/api/pharmacist/claim",
-            json={"rx_id": rx_id, "claim_token": claim_token},
-        )
+    def test_printed_fields_and_secondary_hard_block(self):
+        claim, payload = self.seed(blind=False, flags=("SECONDARY_CONFLICT_DETECTED",))
+        review = self.client.post("/api/pharmacist/claim", json=claim, headers=self.headers).json()["medicines"][0]
+        self.assertTrue(review["requires_blind_entry"])
+        self.assertNotIn("raw_pattern", review)
+        self.assertEqual(self.client.post("/api/pharmacist/approve", json=payload, headers=self.headers).status_code, 400)
+        claim, _payload = self.seed(blind=False)
+        printed = self.client.post("/api/pharmacist/claim", json=claim, headers=self.headers).json()["medicines"][0]
+        self.assertFalse(printed["requires_blind_entry"])
+        self.assertEqual(printed["raw_pattern"], "1-0-1")
 
-    def test_claim_redacts_blind_fields_and_approval_signs_atomically(self):
-        rx_id, claim_token, _ = self.create_pending_prescription()
+    def test_bedtime_abbreviation_preserves_written_dose(self):
+        _, payload = self.seed()
+        source = MedicineExtraction(raw_pattern="0-0-2", raw_frequency="HS")
+        row = ApprovalRow.model_validate({
+            **payload["medicines"][0], "frequency": "HS",
+            "slot_anchors": {"bedtime": {"scheduled_time": "22:00", "grace_minutes": 120, "quantity": 2}},
+        })
+        identity = {"audio_clip_id": "id_1"}
+        slot = approved_slots(row, source, identity, "tablet")[0]
+        self.assertEqual((slot["time_slot"], slot["quantity"]), ("bedtime", 2))
+        row.slot_anchors["bedtime"].quantity = 1
+        with self.assertRaises(ApprovalError):
+            approved_slots(row, source, identity, "tablet")
 
-        unclaimed = self.client.post(
-            "/api/pharmacist/approve",
-            json=self.approval_body(rx_id, claim_token),
-        )
-        self.assertEqual(unclaimed.status_code, 409, unclaimed.text)
-
-        claimed = self.claim(rx_id, claim_token)
-        self.assertEqual(claimed.status_code, 200, claimed.text)
-        row = claimed.json()["medicines"][0]
-        self.assertEqual(row["row_number"], 1)
-        self.assertEqual(row["crop_base64"], "dGVzdC1jcm9w")
-        for field in (
-            "raw_pattern",
-            "raw_frequency",
-            "raw_instructions",
-            "food_rule",
-            "duration_days",
+    def test_claim_keeps_source_order_and_returns_real_adaption_output(self):
+        crop = [{"xmin": 100, "ymin": 100, "xmax": 700, "ymax": 300}]
+        extraction = GeminiRxExtraction.model_validate({"is_prescription": True, "is_handwritten": False, "medicines": [
+            {"brand": "Pan-D", "form": "capsule", "raw_pattern": "1-0-0", "raw_frequency": "OD",
+             "duration_days": 5, "food_rule": "AC", "bounding_boxes": crop},
+            {"brand": "Dolo 650", "form": "tablet", "raw_pattern": "1-0-0", "raw_frequency": "BD", "duration_days": 5,
+             "raw_instructions": "Person Example 123-456-7890 1-0-0 BD", "bounding_boxes": crop},
+            {"brand": "Dolo 650", "form": "tablet", "raw_pattern": "1-0-1", "raw_frequency": "BD",
+             "duration_days": 5, "bounding_boxes": crop},
+        ]})
+        image = Path(__file__).resolve().parents[2] / "assets/sample_rx/rx_conflict_refusal.jpg"
+        model_output = [
+            json.dumps({"label": VALID, "reason": "FIXED_DAILY"}),
+            VALID,
+            json.dumps({"label": CONFLICT, "reason": "CONTRADICTORY_DIRECTIONS"}),
+        ]
+        with (
+            patch("backend.app.api.rx.extract_prescription", return_value=extraction),
+            patch.dict(os.environ, ADAPTION_TRIAGE_ENDPOINT="http://localhost/classify", ADAPTION_TRIAGE_MODEL="test"),
+            patch("scripts.ai.triage_secondary.httpx.post") as secondary,
         ):
-            self.assertNotIn(field, row)
-        self.assertEqual(claimed.headers["cache-control"], "no-store")
-
-        with patch.dict(
-            os.environ,
-            ED25519_PRIVATE_KEY_HEX=self.private_key,
-            ED25519_PUBLIC_KEY_HEX=self.public_key,
-        ):
-            too_few = self.client.post(
-                "/api/pharmacist/approve",
-                json=self.approval_body(rx_id, claim_token, dispensed_quantity=9),
-            )
-            self.assertEqual(too_few.status_code, 422, too_few.text)
-
-            approved = self.client.post(
-                "/api/pharmacist/approve",
-                json=self.approval_body(rx_id, claim_token),
-            )
-            self.assertEqual(approved.status_code, 200, approved.text)
-            self.assertEqual(approved.headers["cache-control"], "no-store")
-            envelope = approved.json()["signed_plan"]
-            payload_bytes = envelope["raw_payload"].encode("utf-8")
-            Ed25519PublicKey.from_public_bytes(bytes.fromhex(self.public_key)).verify(
-                bytes.fromhex(envelope["signature"]),
-                payload_bytes,
-            )
-            payload = json.loads(envelope["raw_payload"])
-            self.assertEqual(payload["patient_id"], rx_id)
-            self.assertEqual(payload["medicines"][0]["dispensed_quantity"], 10)
-            self.assertEqual(
-                [slot["quantity"] for slot in payload["medicines"][0]["slots"]],
-                [1, 1],
-            )
-
-            retry = self.client.post(
-                "/api/pharmacist/approve",
-                json=self.approval_body(rx_id, claim_token),
-            )
-            self.assertEqual(retry.status_code, 200, retry.text)
-            self.assertEqual(retry.json(), approved.json())
-
-            status = self.client.get(f"/api/rx/{rx_id}/status")
-            self.assertEqual(status.status_code, 200, status.text)
-            self.assertEqual(status.json()["status"], "signed")
-            self.assertEqual(status.json()["signed_plan"], envelope)
-
-        stored_status, stored_review = get_upload_status(rx_id)
-        self.assertEqual(stored_status, "signed")
-        self.assertEqual(stored_review["signed_plan"], envelope)
-
-    def test_invalid_token_confirmation_and_blocking_flags_are_rejected(self):
-        rx_id, claim_token, _ = self.create_pending_prescription()
-        invalid_token = self.claim(rx_id, "x" * 43)
-        self.assertEqual(invalid_token.status_code, 403, invalid_token.text)
-        self.assertEqual(self.claim(rx_id, claim_token).status_code, 200)
-
-        unconfirmed = self.client.post(
-            "/api/pharmacist/approve",
-            json=self.approval_body(rx_id, claim_token, confirmed=False),
-        )
-        self.assertEqual(unconfirmed.status_code, 422, unconfirmed.text)
-
-        flagged_rx_id, flagged_token, _ = self.create_pending_prescription(
-            triage_flags=["CONFLICT_DETECTED"]
-        )
-        self.assertEqual(self.claim(flagged_rx_id, flagged_token).status_code, 200)
-        with patch.dict(
-            os.environ,
-            ED25519_PRIVATE_KEY_HEX=self.private_key,
-            ED25519_PUBLIC_KEY_HEX=self.public_key,
-        ):
-            blocked = self.client.post(
-                "/api/pharmacist/approve",
-                json=self.approval_body(flagged_rx_id, flagged_token),
-            )
-        self.assertEqual(blocked.status_code, 422, blocked.text)
-
+            secondary.return_value.json.side_effect = [{"choices": [{"message": {"content": content}}]} for content in model_output]
+            result = self.client.post("/api/rx/upload", data={"consent": "true"}, files={"file": (image.name, image.read_bytes(), "image/jpeg")})
+        self.assertEqual(result.status_code, 200, result.text)
+        upload = result.json()
+        self.assertEqual(upload["status"], "flagged_conflict")
+        self.assertNotIn("adaption_triage", upload)
+        self.assertEqual(secondary.call_count, 3)
+        self.assertIn("capsule 1-0-0 OD", secondary.call_args_list[0].kwargs["json"]["messages"][0]["content"])
+        prompt = secondary.call_args_list[1].kwargs["json"]["messages"][0]["content"]
+        self.assertTrue(prompt.endswith("tablet 1-0-0 BD"))
+        self.assertNotIn("Person Example", prompt)
+        claim = {"rx_id": upload["rx_id"], "claim_token": upload["claim_token"]}
+        result = self.client.post("/api/pharmacist/claim", json=claim, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        rows = result.json()["medicines"]
+        self.assertEqual([row["row_number"] for row in rows], [1, 2, 3])
+        self.assertEqual([row["requires_blind_entry"] for row in rows], [False, True, True])
+        self.assertEqual(rows[0]["adaption_triage"], {"status": "classified", "label": VALID, "reason": "FIXED_DAILY"})
+        self.assertEqual(rows[0]["raw_pattern"], "1-0-0")
+        self.assertEqual(rows[1]["adaption_triage"], {"status": "classified", "label": VALID, "reason": None})
+        self.assertIn("CONFLICT_DETECTED", rows[1]["triage_flags"])
+        self.assertEqual(rows[2]["adaption_triage"],
+                         {"status": "classified", "label": CONFLICT, "reason": "CONTRADICTORY_DIRECTIONS"})
+        self.assertIn("SECONDARY_CONFLICT_DETECTED", rows[2]["triage_flags"])
+        for row in rows[1:]:
+            self.assertFalse({"raw_pattern", "raw_frequency", "raw_instructions", "food_rule", "duration_days"} & row.keys())
+        repeated = self.client.post("/api/pharmacist/claim", json=claim, headers=self.headers)
+        self.assertEqual(repeated.json(), result.json())

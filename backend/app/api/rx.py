@@ -2,7 +2,7 @@ import json
 import sqlite3
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from PIL import Image
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import parse_options_header
@@ -12,25 +12,18 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from scripts.ai.triage_secondary import triage_secondary
 
-from ..approval import ApprovalValidationError, build_signed_approval
-from ..db.base import (
-    claim_upload,
-    get_upload_for_approval,
-    get_upload_status,
-    save_signed_approval,
-    save_upload,
-)
+from ..db.base import claim_upload, get_upload_status, save_upload
 from ..extraction.cropper import MAX_IMAGE_BYTES, crop_base64, jpeg_bytes, load_image
 from ..extraction.gemini_client import ExtractionFailed, ExtractionUnavailable, extract_prescription
-from ..safety_gate.validator import validate_medicine
+from ..safety_gate.approval import ADVISORY
+from ..safety_gate.validator import secondary_triage, validate_medicine
 from ..schemas.prescription import (
     PharmacistClaimRequest,
     PharmacistClaimResponse,
-    PharmacistApprovalRequest,
-    PharmacistApprovalResponse,
     PrescriptionStatusResponse,
     UploadResponse,
 )
+from .auth import reviewer
 
 
 router = APIRouter()
@@ -139,6 +132,7 @@ def assess_upload(data: bytes) -> UploadResponse:
             "catalog_id": catalog_id,
             "crop_base64": crop,
             "triage_flags": flags,
+            "adaption_triage": triage.model_dump(),
             "requires_blind_entry": extraction.is_handwritten or bool(flags),
         })
         warnings.extend(secondary_flags)
@@ -213,7 +207,8 @@ def prescription_status(
         raise HTTPException(404, "Prescription not found")
 
     stored_status, review_data = result
-    if stored_status in {"pending_review", "pharmacist_claimed", "rejected"}:
+    if stored_status in {"pending_review", "pharmacist_claimed", "in_review", "flagged_conflict",
+                         "approved", "needs_clarification", "rejected"}:
         patient_status = "rejected" if stored_status == "rejected" else "pending_review"
         return PrescriptionStatusResponse(
             rx_id=str(rx_id),
@@ -237,18 +232,18 @@ def prescription_status(
 @router.post(
     "/api/pharmacist/claim",
     response_model=PharmacistClaimResponse,
-    response_model_exclude_unset=True,
 )
 def claim_prescription(
     request: PharmacistClaimRequest,
     response: Response,
+    reviewer_id: str = Depends(reviewer),
 ) -> PharmacistClaimResponse:
     response.headers["Cache-Control"] = "no-store"
 
     try:
-        result = claim_upload(str(request.rx_id), request.claim_token)
+        result = claim_upload(str(request.rx_id), request.claim_token, reviewer_id)
     except PermissionError as error:
-        raise HTTPException(403, "Invalid claim token") from error
+        raise HTTPException(403, "This prescription cannot be claimed with these credentials") from error
     except (sqlite3.Error, ValueError, json.JSONDecodeError) as error:
         raise HTTPException(503, "Prescription claim storage is unavailable") from error
 
@@ -260,102 +255,22 @@ def claim_prescription(
         raise HTTPException(409, "Prescription is not available for pharmacist review")
 
     try:
-        response_medicines = []
-        for row_number, medicine in enumerate(review_data["medicines"], start=1):
-            if not isinstance(medicine, dict):
-                raise TypeError("Stored medicine row is invalid")
-            row_data = dict(medicine)
-            if row_data.get("requires_blind_entry"):
-                for field in (
-                    "raw_pattern",
-                    "raw_frequency",
-                    "raw_instructions",
-                    "food_rule",
-                    "duration_days",
-                ):
-                    row_data.pop(field, None)
-            row_data["row_number"] = row_number
-            response_medicines.append(row_data)
-
+        medicines = []
+        for number, source in enumerate(review_data["medicines"], start=1):
+            flags = list(dict.fromkeys(source.get("triage_flags", [])))
+            blind = bool(review_data["is_handwritten"] or source.get("requires_blind_entry") or flags)
+            triage = source.get("adaption_triage") or AdaptionTriage(status="not_recorded", label=None, reason=None)
+            row = {field: source.get(field) for field in ("name", "brand", "catalog_id", "crop_base64")}
+            row.update(row_number=number, requires_blind_entry=blind, triage_flags=flags, adaption_triage=triage)
+            if not blind:
+                row.update({field: source.get(field) for field in ("raw_pattern", "raw_frequency", "food_rule", "duration_days")})
+            medicines.append(row)
         return PharmacistClaimResponse(
             rx_id=str(request.rx_id),
             status="claimed",
             upload_status=review_data["upload_status"],
             is_handwritten=review_data["is_handwritten"],
-            medicines=response_medicines,
+            medicines=medicines,
         )
     except (KeyError, TypeError, ValueError) as error:
         raise HTTPException(503, "Stored prescription review data is incomplete") from error
-
-
-@router.post(
-    "/api/pharmacist/approve",
-    response_model=PharmacistApprovalResponse,
-)
-def approve_prescription(
-    request: PharmacistApprovalRequest,
-    response: Response,
-) -> PharmacistApprovalResponse:
-    response.headers["Cache-Control"] = "no-store"
-    rx_id = str(request.rx_id)
-
-    try:
-        result = get_upload_for_approval(rx_id, request.claim_token)
-    except PermissionError as error:
-        raise HTTPException(403, "Invalid claim token") from error
-    except RuntimeError as error:
-        raise HTTPException(409, str(error)) from error
-    except (sqlite3.Error, ValueError, json.JSONDecodeError) as error:
-        raise HTTPException(503, "Prescription approval storage is unavailable") from error
-
-    if result is None:
-        raise HTTPException(404, "Prescription not found")
-    stored_status, review_data = result
-
-    # A retry after a successful commit returns the original signed response.
-    if stored_status == "signed":
-        prior_result = review_data.get("approval_result")
-        if not isinstance(prior_result, dict):
-            raise HTTPException(503, "Signed approval response is unavailable")
-        try:
-            return PharmacistApprovalResponse.model_validate(prior_result)
-        except ValueError as error:
-            raise HTTPException(503, "Stored signed approval response is invalid") from error
-
-    try:
-        signed_plan, quantity_notes = build_signed_approval(rx_id, review_data, request)
-    except ApprovalValidationError as error:
-        raise HTTPException(422, str(error)) from error
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise HTTPException(503, "Prescription signing is unavailable") from error
-
-    approved_response = PharmacistApprovalResponse(
-        rx_id=rx_id,
-        status="signed",
-        signed_plan=signed_plan,
-        quantity_notes=quantity_notes,
-    )
-    review_data["signed_plan"] = signed_plan.model_dump()
-    review_data["approval_result"] = approved_response.model_dump()
-
-    try:
-        save_signed_approval(rx_id, request.claim_token, review_data)
-    except PermissionError as error:
-        raise HTTPException(403, "Invalid claim token") from error
-    except LookupError as error:
-        raise HTTPException(404, "Prescription not found") from error
-    except RuntimeError as error:
-        # If another identical request won the race, return its committed result.
-        try:
-            latest = get_upload_for_approval(rx_id, request.claim_token)
-        except (PermissionError, RuntimeError) as state_error:
-            raise HTTPException(409, str(state_error)) from error
-        if latest is not None and latest[0] == "signed":
-            prior_result = latest[1].get("approval_result")
-            if isinstance(prior_result, dict):
-                return PharmacistApprovalResponse.model_validate(prior_result)
-        raise HTTPException(409, str(error)) from error
-    except (sqlite3.Error, ValueError, json.JSONDecodeError) as error:
-        raise HTTPException(503, "Prescription approval storage is unavailable") from error
-
-    return approved_response
