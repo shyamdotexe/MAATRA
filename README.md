@@ -24,6 +24,8 @@ Run `npm test` for the frontend unit tests. For the browser regression, install 
 
 Append `?demo=true` to enable the demo clock. On the patient route in mock mode, choose a language and use the flask icon to load the signed sample routine. Its first dose is one simulated hour away. Use **+1 hour** to reach it. From the frontend directory, run `npm run build` and `npm run preview` to test the production service worker. See the [mobile integration checklist](docs/mobile-frontend-integration.md) for HTTPS, API routing, and Android testing.
 
+The [Patient Android APK workflow](https://github.com/shyamdotexe/MAATRA/actions/workflows/patient-android.yml) builds an installable demo of the patient app. See the [Android build guide](docs/patient-android.md) to build locally or connect to a live MAATRA server.
+
 ## Team ownership
 
 | Owner | Area | Files and folders |
@@ -93,6 +95,7 @@ See the [shared local and Adaption classifier pipeline](scripts/ai/classifier_pi
 - [x] Show English, தமிழ், and हिन्दी symbols and names on the patient language picker.
 - [x] Build the camera upload screen with consent and the audio prompt.
 - [x] Show the pending claim QR without patient information and poll the prescription status.
+- [x] Package the patient app as an Android APK and build it in GitHub Actions.
 - [x] Show the idle Sun-to-Moon arc and next-dose marker.
 - [x] Show one due card at a time with dot progress, a color and shape badge, tablet or capsule silhouettes, food icons, replay, and a large confirmation button.
 - [x] Store the signed plan and adherence log in IndexedDB. Verify the signature every time the plan loads and show the tampered state when verification fails.

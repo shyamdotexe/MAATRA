@@ -19,7 +19,10 @@ export default function PendingQRScreen({ result, onStatus, onBack, onSpeak }) {
     let active = true;
     const credentials = claimCredentials(result.rx_id, result.claim_token);
     if (credentials) {
-      const handoff = new URL('/pharmacist', window.location.origin);
+      const origin = import.meta.env.MODE === 'android'
+        ? import.meta.env.VITE_PHARMACIST_ORIGIN : window.location.origin;
+      if (!origin) return;
+      const handoff = new URL('/pharmacist', origin);
       handoff.search = new URLSearchParams(credentials).toString();
       QRCode.toDataURL(handoff.toString(), { errorCorrectionLevel: 'M', margin: 4, width: 420 })
         .then((image) => { if (active) setQr(image); }).catch(() => { if (active) setQr(null); });

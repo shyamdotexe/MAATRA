@@ -4,6 +4,7 @@ import prompts from '../../../../shared/catalog/audio_manifest.json';
 
 const consent = prompts.clips.find((clip) => clip.clip_id === 'patient_consent');
 const accept = 'image/jpeg,image/png,image/webp';
+const cameraAccept = import.meta.env.MODE === 'android' ? 'image/*' : accept;
 
 function PhotoPreview({ photo, language, sending, onRetake, onSend, onSpeak }) {
   const [url, setUrl] = useState(null);
@@ -52,7 +53,7 @@ export default function EmptyScanScreen({ language, photo, sending, failed, onSe
 
   return (
     <section className="patient-stage" aria-label={photo ? 'Confirm prescription upload' : 'Scan prescription'}>
-      <input ref={camera} aria-label="Prescription photo" type="file" accept={accept} capture="environment" hidden onChange={select} />
+      <input ref={camera} aria-label="Prescription photo" type="file" accept={cameraAccept} capture="environment" hidden onChange={select} />
       <input ref={gallery} aria-label="Prescription image from gallery" type="file" accept={accept} hidden onChange={select} />
       {photo ? <PhotoPreview photo={photo} language={language} sending={sending} onRetake={onRetake} onSend={onSend} onSpeak={onSpeak} /> : <>
         <div className="patient-intake-art patient-scan-art" aria-hidden="true">

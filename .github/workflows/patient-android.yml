@@ -1,0 +1,61 @@
+name: Patient Android APK
+
+on:
+  pull_request:
+    paths:
+      - 'frontend/**'
+      - 'shared/**'
+      - '.github/workflows/patient-android.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'shared/**'
+      - '.github/workflows/patient-android.yml'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Build against the configured HTTPS MAATRA server
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      VITE_USE_MOCKS: ${{ inputs.live && 'false' || 'true' }}
+      VITE_API_BASE_URL: ${{ inputs.live && vars.MAATRA_API_BASE_URL || '' }}
+      VITE_PHARMACIST_ORIGIN: ${{ inputs.live && vars.MAATRA_PHARMACIST_ORIGIN || '' }}
+      VITE_ED25519_PUBLIC_KEY_HEX: ${{ inputs.live && vars.MAATRA_ED25519_PUBLIC_KEY_HEX || '' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: npm ci
+      - run: npm run build:android
+      - run: npm run sync:android
+      - name: Build APK
+        working-directory: frontend/android
+        run: bash gradlew --no-daemon assembleDebug
+      - name: Name APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk "MAATRA-patient-${{ inputs.live && 'live' || 'demo' }}.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MAATRA-patient-${{ inputs.live && 'live' || 'demo' }}
+          path: frontend/MAATRA-patient-*.apk
+          if-no-files-found: error

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicDirectory = resolve(root, 'public');
@@ -43,9 +43,37 @@ function patientWorker() {
 
 const proxy = { '/api': 'http://127.0.0.1:8000' };
 
-export default defineConfig({
-  plugins: [tailwindcss(), patientWorker()],
-  resolve: { dedupe: ['react', 'react-dom'] },
-  server: { proxy },
-  preview: { proxy },
+export default defineConfig(({ mode }) => {
+  const android = mode === 'android';
+  const env = android ? loadEnv(mode, root, 'VITE_') : {};
+  const liveAndroid = android && env.VITE_USE_MOCKS === 'false';
+  if (liveAndroid) {
+    for (const name of ['VITE_API_BASE_URL', 'VITE_PHARMACIST_ORIGIN']) {
+      const value = URL.parse(env[name] ?? '');
+      if (value?.protocol !== 'https:' || value.hostname === 'localhost' || value.hostname === '127.0.0.1') {
+        throw new Error(`${name} must be a phone-reachable HTTPS URL for a live Android build`);
+      }
+      if (name === 'VITE_PHARMACIST_ORIGIN' && value.origin !== value.href.replace(/\/$/, '')) {
+        throw new Error('VITE_PHARMACIST_ORIGIN must be an HTTPS origin');
+      }
+    }
+    if (!/^[a-f0-9]{64}$/i.test(env.VITE_ED25519_PUBLIC_KEY_HEX ?? '')) {
+      throw new Error('VITE_ED25519_PUBLIC_KEY_HEX must be the live API signing public key');
+    }
+  }
+  const androidEntry = {
+    name: 'maatra-android-entry',
+    transformIndexHtml: {
+      order: 'pre',
+      handler: (html) => html.replace('/src/main.jsx', '/src/patient/android.jsx'),
+    },
+  };
+  return {
+    plugins: [tailwindcss(), android ? androidEntry : patientWorker()],
+    define: android ? { 'import.meta.env.VITE_USE_MOCKS': JSON.stringify(liveAndroid ? 'false' : 'true') } : undefined,
+    build: android ? { outDir: 'dist-android' } : undefined,
+    resolve: { dedupe: ['react', 'react-dom'] },
+    server: { proxy },
+    preview: { proxy },
+  };
 });
