@@ -41,16 +41,16 @@ export default function SignedReviewPage({ rxId, medicines, surplus, isDemo, dow
   }
 
   return <section className="review-layout" aria-labelledby="review-title">
-    <header className="page-heading"><div>
+    <header className="workspace-heading signed-heading"><span className="workspace-icon"><ShieldCheck size={25} aria-hidden="true" /></span><div>
       <h1 id="review-title" tabIndex={-1}>Prescription signed</h1>
       <p className="prescription-id">{rxId}</p>
-    </div><span className="count-verified signed-status"><ShieldCheck size={17} aria-hidden="true" /> {isDemo ? 'Demo signature verified' : 'Signature verified'}</span>
       {isDemo && <p className="field-feedback">The demo uses a pre-signed sample plan and sample PDFs.</p>}
+    </div><span className="count-verified signed-status"><ShieldCheck size={17} aria-hidden="true" /> {isDemo ? 'Demo signature verified' : 'Signature verified'}</span>
     </header>
     <div className="signed-panel">
       <div className="signed-return">
         <h2>Return to the patient</h2>
-        {qr ? <img className="return-qr" src={qr} width="180" height="180" alt="Return QR for the patient" />
+        {qr ? <img className="return-qr" src={qr} width="220" height="220" alt="Return QR for the patient" />
           : <p className={qrFailed ? 'inline-error' : 'field-feedback'} role="status">
             {qrFailed ? 'Could not generate the return QR. Use the patient link below.' : 'Preparing return QR…'}
           </p>}

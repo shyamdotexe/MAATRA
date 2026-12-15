@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, FileText, Maximize2, ShieldAlert, TriangleAlert, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ClipboardCheck, FileText, Maximize2, MessageSquare, ShieldAlert, TriangleAlert, X, ZoomIn, ZoomOut } from 'lucide-react';
 import ApprovalFields from '../components/ApprovalFields.jsx';
 import DrugAutocomplete from '../components/DrugAutocomplete.jsx';
 import MedicineReference from '../components/MedicineReference.jsx';
@@ -62,6 +62,7 @@ function jpegSource(crop) {
 function PrescriptionCrop({ src, status, name, onError, original = false }) {
   const dialog = useRef(null);
   const titleId = useId();
+  const [zoom, setZoom] = useState(100);
   if (status !== 'ready') return (
     <p className={`missing-crop${status === 'unavailable' ? ' evidence-unavailable' : ''}`} role="status">
       <FileText size={18} aria-hidden="true" />
@@ -72,7 +73,7 @@ function PrescriptionCrop({ src, status, name, onError, original = false }) {
   const alt = original ? 'Original uploaded prescription' : `Prescription crop for ${name}`;
   return (
     <>
-      <button className="crop-button" type="button" onClick={() => dialog.current.showModal()} aria-haspopup="dialog">
+      <button className="crop-button" type="button" onClick={() => { setZoom(100); dialog.current.showModal(); }} aria-haspopup="dialog">
         <img className="medicine-crop" src={src} alt={alt} onError={onError} />
         <span><Maximize2 size={15} aria-hidden="true" /> {original ? 'Enlarge original' : 'Enlarge crop'}</span>
       </button>
@@ -81,13 +82,18 @@ function PrescriptionCrop({ src, status, name, onError, original = false }) {
           <h2 id={titleId}>{alt}</h2>
           <form method="dialog"><button className="text-button" type="submit" aria-label="Close crop"><X size={20} aria-hidden="true" /></button></form>
         </header>
-        <img className="medicine-crop" src={src} alt={alt} loading="lazy" onError={onError} />
+        <div className="crop-zoom" role="group" aria-label="Evidence zoom">
+          <button className="secondary-button" type="button" aria-label="Zoom out" disabled={zoom === 100} onClick={() => setZoom(zoom - 25)}><ZoomOut size={19} /></button>
+          <span aria-live="polite">{zoom}%</span>
+          <button className="secondary-button" type="button" aria-label="Zoom in" disabled={zoom === 200} onClick={() => setZoom(zoom + 25)}><ZoomIn size={19} /></button>
+        </div>
+        <div className="crop-dialog-image"><img className="medicine-crop" style={{ width: `${zoom}%` }} src={src} alt={alt} loading="lazy" onError={onError} /></div>
       </dialog>
     </>
   );
 }
 
-export default function ReviewTriagePage({ review, countVerified, onApprove, onReject, loadReference, searchDataset }) {
+export default function ReviewTriagePage({ review, countVerified, onApprove, onDecision, loadReference, searchDataset }) {
   const [index, setIndex] = useState(0);
   const [catalogueDrafts, setCatalogueDrafts] = useState({});
   const [drafts, setDrafts] = useState(() => Object.fromEntries(review.medicines.map((row) => [row.row_number, makeDraft(row, needsBlindEntry(review, row))])));
@@ -117,6 +123,7 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
   const active = checks[index];
   const blocked = checks.filter((check) => check.blocked).length;
   const completed = checks.filter((check) => check.complete).length;
+  const shortage = checks.some((check) => !check.blocked && check.shortage);
   const approvalBlocked = blocked > 0 || !row || reviewFlags.some(isBlockingFlag);
   const canApprove = countVerified && !approvalBlocked && completed === rows.length && !pending;
 
@@ -173,15 +180,15 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
     }
   }
 
-  async function reject() {
+  async function decide(action) {
     if (submitting.current) return;
     submitting.current = true;
     setError('');
-    setPending('reject');
+    setPending(action);
     try {
-      await onReject();
+      await onDecision(action);
     } catch {
-      setError('Rejection could not be confirmed. Your entries are still here.');
+      setError('The decision could not be confirmed. Your entries are still here.');
     } finally {
       submitting.current = false;
       setPending('');
@@ -190,16 +197,14 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
 
   return (
     <section className="review-layout" aria-labelledby="review-title">
-      <header className="page-heading review-heading">
-        <div>
-          <p className="prescription-id">{review.rx_id}</p>
-          <h1 id="review-title" ref={heading} tabIndex={-1}>
-            {row ? `Medicine ${index + 1} of ${rows.length}` : 'Manual prescription review'}
-          </h1>
-        </div>
+      <header className="workspace-heading review-heading">
+        <span className="workspace-icon"><ClipboardCheck size={25} aria-hidden="true" /></span>
+        <div><h1 id="review-title" ref={heading} tabIndex={-1}>Prescription verification</h1>
+          <p className="prescription-id">{review.rx_id}</p></div>
         <div className="review-counts">
           {countVerified && <span className="count-verified"><Check size={16} aria-hidden="true" /> Count verified</span>}
-          {flagged > 0 && <span className="count-flagged"><TriangleAlert size={16} aria-hidden="true" /> {flagged} flagged</span>}
+          {approvalBlocked || shortage ? <span className="count-blocked"><ShieldAlert size={16} aria-hidden="true" /> Approval blocked</span>
+            : flagged > 0 && <span className="count-flagged"><TriangleAlert size={16} aria-hidden="true" /> {flagged} flagged</span>}
         </div>
       </header>
       {row && <div className="review-toolbar">
@@ -233,7 +238,7 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
       {error && <p className="review-blocker" ref={errorAlert} tabIndex={-1} role="alert">
         <TriangleAlert size={19} aria-hidden="true" /> {error}
       </p>}
-      {original && <div className="original-evidence">
+      {original && !row && <div className="original-evidence">
         <h2>Original uploaded prescription</h2>
         <PrescriptionCrop src={original} status="ready" original />
       </div>}
@@ -254,18 +259,20 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
           </ol>
         </nav>
         <article className="evidence-row" key={row.row_number} aria-labelledby="medicine-title">
-          <header className="medicine-heading">
-            <h2 id="medicine-title">{name}</h2>
-            <span className="queue-meta">Source row {row.row_number}
-              <span className="row-status" data-state={active.label}>{active.label}</span>
-            </span>
-          </header>
           <div className="evidence-crop">
-            <h3>Original prescription crop</h3>
-            <PrescriptionCrop src={crops.get(row.row_number)} status={active.status} name={name}
-              onError={() => markUnavailable(row.row_number)} />
+            <h2><FileText size={20} aria-hidden="true" /> Prescription evidence</h2>
+            <p>Original crop · source row {row.row_number}</p>
+            <div className="evidence-matte"><PrescriptionCrop src={crops.get(row.row_number)} status={active.status} name={name}
+              onError={() => markUnavailable(row.row_number)} /></div>
+            {original && <details className="original-photo"><summary>View full uploaded prescription</summary>
+              <PrescriptionCrop src={original} status="ready" original />
+            </details>}
           </div>
           <div className="evidence-review">
+            <header className="medicine-heading">
+              <div><p>Medicine {index + 1} of {rows.length} · source row {row.row_number}</p><h2 id="medicine-title">{name}</h2></div>
+              <span className="row-status" data-state={active.label}>{active.label}</span>
+            </header>
             {row.triage_flags.length > 0 && (
               <ul className="flags" aria-label="Safety flags">
                 {row.triage_flags.map((flag) => (
@@ -286,7 +293,7 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
             {onApprove && !active.blocked && <ApprovalFields draft={drafts[row.row_number]} check={active}
               blind={blind} onChange={(value) => setDrafts((previous) => ({ ...previous, [row.row_number]: value }))} />}
             {loadReference && selectedId && <MedicineReference key={selectedId} catalogId={selectedId}
-              loadReference={loadReference} showDosing={!blind || active.blocked || active.complete} />}
+              loadReference={loadReference} showDosing={!blind || active.complete} />}
             {searchDataset && !selectedId && <MedicineDatasetSearch
               writtenName={row.brand || row.name} searchDataset={searchDataset} />}
           </div>
@@ -294,14 +301,20 @@ export default function ReviewTriagePage({ review, countVerified, onApprove, onR
       </div>}
       {onApprove && <div className="approval-footer" aria-busy={Boolean(pending)}>
         <p id="approval-readiness" role="status">{approvalBlocked ? 'Approval blocked by the prescription review.'
+          : shortage ? 'Approval blocked by a dispensing shortage.'
           : !countVerified ? 'Verify the medicine count before approval.'
           : completed < rows.length ? 'Confirm every row before submitting.' : 'All rows confirmed. The server verifies the review on submission.'}</p>
         <button className="primary-button" type="button" onClick={approve} disabled={!canApprove} aria-describedby="approval-readiness">
-          {pending === 'approve' ? 'Signing…' : 'Approve and sign'}
+          <Check size={18} aria-hidden="true" /> {pending === 'approve' ? 'Signing…' : 'Approve and sign'}
         </button>
-        {onReject && <button className="secondary-button" type="button" onClick={reject} disabled={!!pending}>
-          {pending === 'reject' ? 'Rejecting…' : 'Reject prescription'}
-        </button>}
+        {onDecision && <>
+          <button className="secondary-button" type="button" onClick={() => decide('needs_clarification')} disabled={!!pending}>
+            <MessageSquare size={17} aria-hidden="true" /> {pending === 'needs_clarification' ? 'Requesting…' : 'Request clarification'}
+          </button>
+          <button className="secondary-button decision-reject" type="button" onClick={() => decide('rejected')} disabled={!!pending}>
+            <X size={17} aria-hidden="true" /> {pending === 'rejected' ? 'Rejecting…' : 'Reject prescription'}
+          </button>
+        </>}
       </div>}
     </section>
   );

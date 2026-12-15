@@ -1,26 +1,14 @@
 import React, { useId, useState } from 'react';
 import { Search } from 'lucide-react';
-import catalogue from '../../../../shared/catalog/indian_drugs_catalog.json';
-
-function normalize(value) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-const drugs = catalogue.map((drug) => ({
-  ...drug,
-  displayStrength: drug.requires_formulation_verification ? 'Verify strength' : drug.strength,
-  searchText: normalize([drug.brand_name, drug.generic_name, ...drug.aliases,
-    drug.requires_formulation_verification ? '' : drug.strength, drug.form].join(' ')),
-}));
+import { searchCatalogue, supportedMedicines } from '../catalogue.js';
 
 export default function DrugAutocomplete({ catalogId, writtenName, draft, onDraftChange }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
-  const selected = drugs.find((drug) => drug.id === (draft ? draft.catalogId : catalogId));
+  const selected = supportedMedicines.find((drug) => drug.id === (draft ? draft.catalogId : catalogId));
   const query = draft?.query ?? selected?.brand_name ?? writtenName ?? '';
-  const terms = normalize(query).split(' ').filter(Boolean);
-  const matches = drugs.filter((drug) => terms.every((term) => drug.searchText.includes(term))).slice(0, 8);
+  const matches = searchCatalogue(query).slice(0, 8);
   const showList = open && matches.length > 0;
 
   function choose(drug) {

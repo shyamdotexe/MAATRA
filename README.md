@@ -16,9 +16,9 @@ npm ci
 npm run dev
 ```
 
-Open `/` for the patient language and camera screens or `/pharmacist` for the pharmacist portal. The frontend uses the live API by default. For live reviews, configure reviewer access keys and Ed25519 keys using the [mobile integration guide](docs/mobile-frontend-integration.md). To use synthetic data, set `VITE_USE_MOCKS=true` in `frontend/.env.local` and restart Vite. In mock mode, open either the clean approval or conflict example from the pharmacist claim screen.
+Open `/` or `/patient` for the patient intake. `/patient/login` opens the same audio-first entry. Open `/pharmacist` for the pharmacist workspace or `/pharmacist/login` to enter a reviewer key before claiming. The frontend uses the live API by default. Configure reviewer access keys and Ed25519 keys using the [mobile integration guide](docs/mobile-frontend-integration.md). For synthetic data, set `$env:VITE_USE_MOCKS='true'` in PowerShell before starting Vite and choose the clean or conflict example from Scan & Claim.
 
-The existing patient app uploads a consented photo, presents the claim QR, and polls for a signed routine. The pharmacist can scan the QR or enter the claim manually, check the medicine count and source evidence, and return a verified plan with a patient QR and two PDF downloads. The mock handoff uses a pre-signed sample and sample PDFs. Patient components and the offline dose engine remain under the ownership listed below.
+The patient app uploads a consented photo, presents the claim QR, and polls for a signed routine. The pharmacist workspace includes claim, verification, clinical decisions, signed PDF handoff, a supported medicine catalogue, and an activity list scoped to the current tab. The mock handoff uses a pre-signed sample and sample PDFs. The [frontend integration handoff](docs/frontend-integration-handoff.md) lists the supported contracts and open dependencies for Raghul.
 
 Run `npm test` for the frontend unit tests. For the browser regression, install Chromium with `npx playwright install chromium`, build in mock mode, and serve it with `npm run preview -- --port 4331`. Run `npm run test:browser` in a second terminal. Set `MAATRA_QA_SCREENSHOTS` to save screenshots. See the [pharmacist verification notes](frontend/src/pharmacist/DESIGN.md#verification) for coverage and remaining device checks.
 
