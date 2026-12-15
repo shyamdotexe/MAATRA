@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ArrowRight, LockKeyhole, TriangleAlert } from 'lucide-react';
+import { ArrowRight, ClipboardList, LockKeyhole, TriangleAlert } from 'lucide-react';
 
 export default function MedicineCountPage({ rxId, expectedCount, onVerified }) {
   const [entry, setEntry] = useState('');
@@ -24,11 +24,13 @@ export default function MedicineCountPage({ rxId, expectedCount, onVerified }) {
 
   return (
     <section className="count-layout" aria-labelledby="count-title">
-      <header className="page-heading">
-        <p className="prescription-id">{rxId}</p>
-        <h1 id="count-title" tabIndex={-1}>Count medicines on prescription</h1>
-        <p>Count every prescribed medicine line on the original prescription.</p>
+      <header className="workspace-heading">
+        <span className="workspace-icon"><ClipboardList size={24} aria-hidden="true" /></span>
+        <div><h1 id="count-title" tabIndex={-1}>Count medicines on prescription</h1><p className="prescription-id">{rxId}</p></div>
       </header>
+      <div className="count-instructions"><LockKeyhole size={21} aria-hidden="true" />
+        <div><h2>Independent count</h2><p>Use the original prescription and count every prescribed medicine line before entering the total here.</p></div>
+      </div>
       <form className="count-panel" noValidate onSubmit={submit}>
         <label className="field-label" htmlFor="medicine-count">Total medicines counted</label>
         <input ref={input} id="medicine-count" type="text" inputMode="numeric" autoComplete="off" required
@@ -42,7 +44,6 @@ export default function MedicineCountPage({ rxId, expectedCount, onVerified }) {
         )}
         <button className="primary-button" type="submit">Verify count <ArrowRight size={17} aria-hidden="true" /></button>
       </form>
-      <p className="count-note"><LockKeyhole size={16} aria-hidden="true" /> Extracted rows unlock when the count matches.</p>
     </section>
   );
 }

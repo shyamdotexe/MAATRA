@@ -22,7 +22,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
   if (request.mode === 'navigate') {
-    if (url.pathname === '/') {
+    if (['/', '/patient', '/patient/login'].includes(url.pathname)) {
       event.respondWith(fetch(request).catch(async () => (await caches.open(CACHE)).match('/index.html')));
     }
     return;

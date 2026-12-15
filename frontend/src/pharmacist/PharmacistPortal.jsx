@@ -1,32 +1,66 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FileSearch, ListChecks, ScanLine } from 'lucide-react';
-import BrandMark from '../shared/BrandMark.jsx';
+import { ClipboardList, ScanLine, ShieldAlert } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router';
+import PharmacistShell from './components/PharmacistShell.jsx';
+import SessionActivity from './components/SessionActivity.jsx';
+import CataloguePage from './pages/CataloguePage.jsx';
 import ClaimPage from './pages/ClaimPage.jsx';
 import MedicineCountPage from './pages/MedicineCountPage.jsx';
+import ReviewerAccessPage from './pages/ReviewerAccessPage.jsx';
 import ReviewTriagePage from './pages/ReviewTriagePage.jsx';
 import SignedReviewPage from './pages/SignedReviewPage.jsx';
 import { claimDemo, demoCredentials } from './demoClaim.js';
 import { verifyPlan } from '../shared/verifyPlan.js';
 import { claimCredentials } from './claimCredentials.js';
 import './portal.css';
+import './workspace.css';
+
+function claimLink(search) {
+  const query = new URLSearchParams(search);
+  return claimCredentials(query.get('rx_id'), query.get('claim_token'));
+}
 
 export default function PharmacistPortal({ claimPrescription = claimDemo, isDemo = claimPrescription === claimDemo,
   approvePrescription, getMedicineReference, searchMedicineDataset, downloadCard, downloadStickers, signingPublicKey }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [session, setSession] = useState(null);
-  const { review, count, signed, rejected } = session ?? {};
+  const [activity, setActivity] = useState([]);
+  const [accessKey, setAccessKey] = useState('');
+  const [handoff, setHandoff] = useState(() => claimLink(location.search));
+  const { review, count, signed, decision } = session ?? {};
   const main = useRef(null);
-  const startedClaim = useRef(false);
-  const handoff = claimCredentials(new URLSearchParams(window.location.search).get('rx_id'),
-    new URLSearchParams(window.location.search).get('claim_token'));
-  const flagged = review && ['flagged_conflict', 'flagged_out_of_scope', 'needs_manual_review'].includes(review.upload_status);
-  const step = review ? (signed ? 'signed' : rejected ? 'rejected' : count || flagged || !review.medicines.length ? 'review' : 'count') : 'claim';
+  const path = location.pathname.split('/')[2];
+  const section = ['claim', 'review', 'completed', 'catalogue', 'safety', 'login'].includes(path) ? path : 'dashboard';
+  const flagged = review && requiresIssueReview(review);
+  const step = review ? (signed ? 'signed' : decision ? 'decision' : count || flagged ? 'review' : 'count') : 'claim';
+  const isWorking = step === 'count' || step === 'review';
+  const claimSection = section === 'dashboard' || section === 'claim';
 
   useEffect(() => {
-    if (review) startedClaim.current = true;
-    if (step !== 'review' && startedClaim.current) {
-      main.current?.querySelector('h1')?.focus();
-    }
-  }, [review, step]);
+    const credentials = claimLink(location.search);
+    if (!credentials) return;
+    setHandoff(credentials);
+    const query = new URLSearchParams(location.search);
+    query.delete('rx_id');
+    query.delete('claim_token');
+    navigate({ pathname: location.pathname, search: query.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    Array.from(main.current?.querySelectorAll('h1') ?? []).find((heading) => !heading.closest('[hidden]'))?.focus();
+  }, [section, step]);
+
+  function remember(rxId, status) {
+    setActivity((previous) => [{ rxId, status, at: new Date() }, ...previous.filter((item) => item.rxId !== rxId)].slice(0, 12));
+  }
+
+  function startClaim() {
+    if (isWorking && !window.confirm('Discard this local review draft and start a new claim?')) return;
+    if (isWorking) setActivity((previous) => previous.filter((item) => item.rxId !== review.rx_id));
+    setSession(null);
+    navigate('/pharmacist/claim');
+  }
 
   async function openReview(credentials, reviewerKey) {
     const data = await claimPrescription(credentials, { reviewerKey });
@@ -47,6 +81,10 @@ export default function PharmacistPortal({ claimPrescription = claimDemo, isDemo
       rowNumbers.add(row.row_number);
     }
     setSession({ review: data, credentials, reviewerKey });
+    setHandoff(null);
+    if (reviewerKey) setAccessKey(reviewerKey);
+    remember(data.rx_id, requiresIssueReview(data) ? 'flagged' : 'count');
+    navigate('/pharmacist/review');
   }
 
   async function signReview(medicines) {
@@ -61,67 +99,80 @@ export default function PharmacistPortal({ claimPrescription = claimDemo, isDemo
       Number.isSafeInteger(entry.required) && entry.required > 0 &&
       Number.isSafeInteger(entry.dispensed) && entry.dispensed > entry.required) : [];
     setSession((current) => current === session ? { ...current, signed: { medicines: plan.medicines, surplus } } : current);
+    remember(review.rx_id, 'signed');
+    navigate('/pharmacist/completed');
   }
 
-  async function rejectReview() {
-    const result = await approvePrescription({ ...session.credentials, action: 'rejected' }, { reviewerKey: session.reviewerKey });
-    if (result?.status !== 'rejected') throw new Error('Rejection was not confirmed');
-    setSession((current) => current === session ? { ...current, rejected: true } : current);
+  async function decideReview(action) {
+    const result = await approvePrescription({ ...session.credentials, action }, { reviewerKey: session.reviewerKey });
+    if (result?.status !== action) throw new Error('Decision was not confirmed');
+    setSession((current) => current === session ? { ...current, decision: action } : current);
+    remember(review.rx_id, action);
   }
 
-  return (
-    <div className="pharmacist-portal">
-      <header className="portal-header">
-        <div className="portal-header-inner">
-          <div className="portal-brand">
-            <BrandMark />
-            <div>
-              <span className="portal-wordmark">MAATRA</span>
-              <span className="portal-role">Pharmacist portal</span>
-            </div>
+  return <PharmacistShell stage={step} section={section} countVerified={Boolean(count)} isDemo={isDemo} mainRef={main}>
+    {claimSection && <>
+      {step === 'claim' ? <ClaimPage key={handoff?.rx_id} onClaim={openReview} initialCredentials={handoff} initialReviewerKey={accessKey}
+        demoCredentials={isDemo ? demoCredentials : null}
+        cleanDemoCredentials={isDemo && approvePrescription ? { rx_id: 'rx_upload_clean_001', claim_token: demoCredentials.claim_token } : null}
+        requireAccessKey={!isDemo} /> : <section className="session-panel claim-resume">
+          <h1 tabIndex={-1}>{section === 'dashboard' ? 'Pharmacist dashboard' : 'Scan & claim'}</h1>
+          <p>{isWorking ? 'Resume the open prescription or start a new claim.' : 'Open the last decision or start a new claim.'}</p>
+          <div className="print-actions">
+            <Link className="secondary-button" to={signed ? '/pharmacist/completed' : '/pharmacist/review'}>Open current prescription</Link>
+            <button type="button" className="primary-button" onClick={startClaim}><ScanLine size={17} aria-hidden="true" /> New prescription</button>
           </div>
-          <nav className="portal-steps" aria-label="Prescription workflow">
-            {review
-              ? <button className="portal-step" type="button" onClick={() => setSession(null)} aria-label="Back to claim">
-                  <ScanLine size={16} aria-hidden="true" /> Claim
-                </button>
-              : <span className="portal-step" aria-current="step"><ScanLine size={16} aria-hidden="true" /> Claim</span>}
-            <span className="portal-step" aria-current={step === 'count' ? 'step' : undefined}>
-              <ListChecks size={16} aria-hidden="true" /> Count
-            </span>
-            <span className="portal-step" aria-current={['review', 'signed', 'rejected'].includes(step) ? 'step' : undefined}>
-              <FileSearch size={16} aria-hidden="true" /> Review
-            </span>
-          </nav>
-          {isDemo && <span className="preview-label">Demo mode</span>}
-        </div>
-      </header>
-      <main className={`portal-main${step === 'review' ? ' portal-main-review' : ''}`} ref={main}>
-        {step === 'claim' && <ClaimPage onClaim={openReview} initialCredentials={handoff} demoCredentials={isDemo ? demoCredentials : null}
-          cleanDemoCredentials={isDemo && approvePrescription ? { rx_id: 'rx_upload_clean_001', claim_token: demoCredentials.claim_token } : null}
-          requireAccessKey={!isDemo} />}
-        {step === 'count' && (
-          <MedicineCountPage rxId={review.rx_id} expectedCount={review.medicines.length}
-            onVerified={(verified) => setSession({ ...session, count: verified })} />
-        )}
-        {step === 'review' && <ReviewTriagePage review={review} countVerified={Boolean(count)}
-          onApprove={approvePrescription ? signReview : null}
-          onReject={approvePrescription ? rejectReview : null}
-          searchDataset={searchMedicineDataset && ((name, { signal }) =>
-            searchMedicineDataset(name, { signal, reviewerKey: session.reviewerKey }))}
-          loadReference={getMedicineReference && ((catalogId, { signal }) =>
-            getMedicineReference(catalogId, { signal, reviewerKey: session.reviewerKey }))} />}
-        {step === 'rejected' && <section className="review-layout" aria-labelledby="rejected-title">
-          <header className="page-heading"><div>
-            <h1 id="rejected-title" tabIndex={-1}>Prescription rejected</h1>
-            <p>The patient will see that the prescription needs review.</p>
-          </div></header>
         </section>}
-        {step === 'signed' && <SignedReviewPage rxId={review.rx_id} medicines={signed.medicines} surplus={signed.surplus} isDemo={isDemo}
-          onNewPrescription={() => setSession(null)}
-          downloadCard={() => downloadCard(review.rx_id, { reviewerKey: session.reviewerKey })}
-          downloadStickers={() => downloadStickers(review.rx_id, { reviewerKey: session.reviewerKey })} />}
-      </main>
-    </div>
-  );
+      {section === 'dashboard' && <SessionActivity activity={activity} activeRx={review?.rx_id} />}
+    </>}
+    {step === 'count' && <div hidden={section !== 'review'}>
+      <MedicineCountPage rxId={review.rx_id} expectedCount={review.medicines.length} onVerified={(verified) => {
+        setSession({ ...session, count: verified });
+        remember(review.rx_id, 'review');
+      }} />
+    </div>}
+    {step === 'review' && <div hidden={section !== 'review'}>
+      <ReviewTriagePage review={review} countVerified={Boolean(count)}
+        onApprove={approvePrescription ? signReview : null} onDecision={approvePrescription ? decideReview : null}
+        searchDataset={searchMedicineDataset && ((name, { signal }) =>
+          searchMedicineDataset(name, { signal, reviewerKey: session.reviewerKey }))}
+        loadReference={getMedicineReference && ((catalogId, { signal }) =>
+          getMedicineReference(catalogId, { signal, reviewerKey: session.reviewerKey }))} />
+    </div>}
+    {section === 'review' && step === 'claim' && <section className="workspace-page">
+      <header className="workspace-heading"><span className="workspace-icon"><ClipboardList aria-hidden="true" /></span>
+        <div><h1 tabIndex={-1}>In review</h1><p>Start with the patient’s claim QR to open a prescription.</p></div>
+      </header>
+      <SessionActivity heading="Review queue" activity={activity.filter((item) => ['count', 'review', 'flagged'].includes(item.status))} showClaim />
+    </section>}
+    {section === 'review' && step === 'decision' && <section className="session-panel decision-panel">
+      <h1 tabIndex={-1}>{decision === 'rejected' ? 'Prescription rejected' : 'Clarification requested'}</h1>
+      <p>{decision === 'rejected' ? 'The patient will see that the prescription needs review.' : 'The prescription remains pending for the patient.'}</p>
+      <button type="button" className="primary-button" onClick={startClaim}>New prescription</button>
+    </section>}
+    {section === 'review' && step === 'signed' && <section className="session-panel decision-panel">
+      <h1 tabIndex={-1}>Review complete</h1><Link className="secondary-button" to="/pharmacist/completed">Open signed handoff</Link>
+    </section>}
+    {section === 'completed' && (signed ? <SignedReviewPage rxId={review.rx_id} medicines={signed.medicines} surplus={signed.surplus} isDemo={isDemo}
+      onNewPrescription={startClaim}
+      downloadCard={() => downloadCard(review.rx_id, { reviewerKey: session.reviewerKey })}
+      downloadStickers={() => downloadStickers(review.rx_id, { reviewerKey: session.reviewerKey })} /> : <section className="workspace-page">
+      <header className="workspace-heading"><div><h1 tabIndex={-1}>Completed</h1><p>Verified prescriptions from this tab.</p></div></header>
+      <SessionActivity heading="Completed prescriptions" activity={activity.filter((item) => item.status === 'signed')} showClaim />
+    </section>)}
+    {section === 'safety' && <section className="workspace-page">
+      <header className="workspace-heading"><span className="workspace-icon"><ShieldAlert aria-hidden="true" /></span>
+        <div><h1 tabIndex={-1}>Safety &amp; issues</h1><p>Flagged prescriptions and decisions from this tab.</p></div></header>
+      <SessionActivity heading="Prescriptions requiring attention" activeRx={review?.rx_id}
+        activity={activity.filter((item) => ['flagged', 'rejected', 'needs_clarification'].includes(item.status))} />
+    </section>}
+    {section === 'catalogue' && <CataloguePage canResume={isWorking} searchDataset={searchMedicineDataset && accessKey
+      ? (name, { signal }) => searchMedicineDataset(name, { signal, reviewerKey: accessKey }) : null} />}
+    {section === 'login' && <ReviewerAccessPage isDemo={isDemo} hasKey={Boolean(accessKey)} onClear={() => setAccessKey('')}
+      onUseKey={(key) => { setAccessKey(key); navigate('/pharmacist/claim'); }} />}
+  </PharmacistShell>;
+}
+
+function requiresIssueReview(review) {
+  return !review.medicines.length || ['flagged_conflict', 'flagged_out_of_scope', 'needs_manual_review'].includes(review.upload_status);
 }

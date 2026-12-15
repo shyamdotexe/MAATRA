@@ -3,10 +3,9 @@ import { ArrowRight, FlaskConical, QrCode, X } from 'lucide-react';
 import ClaimScanner from '../components/ClaimScanner.jsx';
 import { claimCredentials, parseClaimQr } from '../claimCredentials.js';
 
-export default function ClaimPage({ onClaim, initialCredentials, demoCredentials, cleanDemoCredentials, requireAccessKey }) {
+export default function ClaimPage({ onClaim, initialCredentials, initialReviewerKey, demoCredentials, cleanDemoCredentials, requireAccessKey }) {
   const [rxId, setRxId] = useState(initialCredentials?.rx_id ?? '');
   const [token, setToken] = useState(initialCredentials?.claim_token ?? '');
-  const [reviewerKey, setReviewerKey] = useState('');
   const [scanning, setScanning] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -54,27 +53,30 @@ export default function ClaimPage({ onClaim, initialCredentials, demoCredentials
 
   return (
     <section className="claim-layout" aria-labelledby="claim-title">
-      <header className="page-heading claim-heading">
-        <h1 id="claim-title" tabIndex={-1}>Claim prescription</h1>
-        <p>Scan the patient’s claim QR or enter the prescription ID and claim token.</p>
-        {initialCredentials && <p className="inline-notice" role="status">Claim details loaded from the QR handoff. Enter your access key to continue.</p>}
+      <header className="workspace-heading claim-heading">
+        <span className="workspace-icon"><QrCode size={24} aria-hidden="true" /></span>
+        <div><h1 id="claim-title" tabIndex={-1}>Claim prescription</h1>
+          <p>Scan the patient’s claim QR or enter the prescription ID and claim token.</p>
+          {initialCredentials && <p className="inline-notice" role="status">Claim details loaded from the QR handoff.</p>}
+        </div>
       </header>
       <div className="claim-panel">
         <div className="scanner-section">
+          <h2>Patient QR scanner</h2>
+          <div className={`scanner-stage${scanning ? ' is-active' : ''}`} id="claim-camera">
+            {scanning ? <ClaimScanner onScan={receiveScan} /> : (
+              <div className="scanner-idle">
+                <span className="scan-target"><QrCode size={54} strokeWidth={1.35} aria-hidden="true" /></span>
+                <span>Position the patient’s QR in the camera view.</span>
+              </div>
+            )}
+          </div>
           <button className="primary-button scan-button" type="button" aria-expanded={scanning}
             aria-controls="claim-camera" disabled={pending}
             onClick={() => { setScanning(!scanning); setError(''); setNotice(''); }}>
             {scanning ? <X size={18} aria-hidden="true" /> : <QrCode size={18} aria-hidden="true" />}
             {scanning ? 'Close camera' : 'Scan claim QR'}
           </button>
-          <div className={`scanner-stage${scanning ? ' is-active' : ''}`} id="claim-camera">
-            {scanning ? <ClaimScanner onScan={receiveScan} /> : (
-              <div className="scanner-idle" aria-hidden="true">
-                <span className="scan-target"><QrCode size={49} strokeWidth={1.35} /></span>
-                <span>Camera off</span>
-              </div>
-            )}
-          </div>
         </div>
         <form className="claim-form" method="post" autoComplete="off" aria-busy={pending} onSubmit={submitManual}
           onInput={() => { setError(''); setNotice(''); }}>
@@ -88,7 +90,7 @@ export default function ClaimPage({ onClaim, initialCredentials, demoCredentials
             required disabled={pending} />
           {requireAccessKey && <>
             <label className="field-label" htmlFor="reviewer-key">Pharmacist access key</label>
-            <input id="reviewer-key" name="reviewer_key" type="password" autoComplete="new-password"
+            <input id="reviewer-key" name="reviewer_key" type="password" defaultValue={initialReviewerKey} autoComplete="new-password"
               autoCapitalize="none" spellCheck={false} required disabled={pending} />
           </>}
           {error && <p className="inline-error" role="alert">{error}</p>}

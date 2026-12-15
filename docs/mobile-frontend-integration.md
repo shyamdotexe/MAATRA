@@ -1,6 +1,6 @@
 # Mobile frontend integration
 
-The patient route, `/`, supports language selection, consent-gated prescription uploads, a claim QR, and an offline routine after signature verification. The pharmacist portal is at `/pharmacist`. The patient scheduler uses the demo clock only in mock mode. Live mode uses the phone's actual time.
+The patient routes `/`, `/patient`, and `/patient/login` support language selection, consent-gated prescription uploads, a claim QR, and an offline routine after signature verification. The pharmacist portal is at `/pharmacist` and reviewer key entry is at `/pharmacist/login`. The patient scheduler uses the demo clock only in mock mode. Live mode uses the phone's actual time.
 
 Patient intake has four screens. Pick a distinct audio tile to preview English, Tamil, or Hindi, then confirm the language. Use the camera or gallery to choose a photo. The preview shows the original image and lets the patient retake it, replay consent, or send it. The upload receipt advances to the claim QR automatically or when the patient taps the cloud. Polling starts as soon as the upload succeeds. The interface uses symbols and spoken prompts, with accessible labels for assistive technology.
 
@@ -9,7 +9,7 @@ Patient intake has four screens. Pick a distinct audio tile to preview English, 
 - **Rohith** arranges an HTTPS frontend origin reachable from Android Chrome, including a valid certificate on the phone. A laptop's plain HTTP LAN address may load the page while blocking camera access and service workers.
 - **Rohith and Raghul** use a same-origin `/api` reverse proxy when possible. The Vite development and preview servers proxy `/api` to `127.0.0.1:8000` on the laptop. Configure the same mapping on the HTTPS host for production, including when the phone is used for testing.
 - For a separate backend origin, set `VITE_API_BASE_URL` before building to an HTTPS URL the phone can reach. The phone resolves `localhost` to itself. On FastAPI, set `CORS_ORIGINS` to the complete frontend origin, including scheme and port if used. Restart FastAPI after changing this setting.
-- Serve the build from the origin root and fall back to `index.html` for frontend navigation so `/pharmacist` works when opened directly. Route `/api` to FastAPI before applying that fallback.
+- Serve the build from the origin root and fall back to `index.html` for the patient aliases and pharmacist subroutes. Route `/api` to FastAPI before applying that fallback.
 - Set `MAATRA_PHARMACIST_KEYS` on FastAPI to a JSON object mapping reviewer IDs to unique, randomly generated secrets of at least 32 characters. Set `ED25519_PRIVATE_KEY_HEX` on FastAPI and build the frontend with the corresponding `VITE_ED25519_PUBLIC_KEY_HEX`. The pharmacist enters the reviewer key in the claim form.
 
 ## Acceptance on Android Chrome

@@ -29,6 +29,7 @@ const languages = [
   ['ta', 'தமிழ்', 'தமிழைத் தேர்ந்தெடுக்கவும்'],
   ['hi', 'हिन्दी', 'हिन्दी चुनें'],
 ];
+const reviewViewports = [[320, 568], [360, 800], [390, 844], [768, 1024], [1024, 768], [1366, 768], [1920, 1080]];
 
 async function choose([, language, confirmation]) {
   await patient.getByRole('button', { name: language, exact: true }).click();
@@ -52,6 +53,11 @@ async function patientScreen(name) {
     return visible;
   });
   assert.deepEqual(visibleText, [], `Visible patient text on ${name}`);
+}
+
+async function noOverflow(page, [width, height]) {
+  await page.setViewportSize({ width, height });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Page overflow at ${width}×${height}`);
 }
 
 async function scanClaim(source) {
@@ -92,11 +98,14 @@ async function enterRow({ frequency, food, quantity }) {
   return row;
 }
 
-async function snapshot(page, name, selector) {
+async function snapshot(page, name, selector, fullPage = true) {
   if (!screenshots) return;
   const path = join(screenshots, `${name}.png`);
   if (selector) await page.locator(selector).screenshot({ path });
-  else await page.screenshot({ path, fullPage: true });
+  else {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path, fullPage });
+  }
   if (evidence) await new Promise((resolve) => setTimeout(resolve, 1200));
 }
 
@@ -107,8 +116,9 @@ function elapsed(scene) {
 try {
   if (screenshots) await mkdir(screenshots, { recursive: true });
   await patient.setViewportSize({ width: 390, height: 844 });
-  await patient.goto(`${origin}/?demo=true`);
+  await patient.goto(`${origin}/patient/login?demo=true`);
   await patientScreen('Choose a language');
+  for (const size of [[320, 568], [360, 800], [430, 932], [480, 900], [768, 1024], [390, 844]]) await noOverflow(patient, size);
   assert.equal(await patient.getByRole('button', { name: 'Confirm language' }).isDisabled(), true);
   for (const [code, name] of [languages[1], languages[2], languages[0]]) {
     const audio = patient.waitForResponse((response) => response.url().endsWith(`/audio/${code}/lang_sample.mp3`));
@@ -145,8 +155,38 @@ try {
   const claimQr = patient.getByRole('img', { name: 'Claim QR for the pharmacist' });
   await claimQr.waitFor();
   await patientScreen('Prescription claim QR');
-  await snapshot(patient, '01-patient-claim');
+  await snapshot(patient, 'patient-5-claim-qr', '.patient-surface');
+  await pharmacy.setViewportSize({ width: 1366, height: 768 });
+  await pharmacy.goto(`${origin}/pharmacist/login`);
+  await pharmacy.getByRole('heading', { name: 'Reviewer access' }).waitFor();
+  await snapshot(pharmacy, 'pharmacist-desktop-1-entry');
+  await pharmacy.getByRole('link', { name: 'Open demo workspace' }).click();
+  await pharmacy.getByRole('button', { name: 'Scan claim QR' }).waitFor();
+  await pharmacy.getByRole('link', { name: 'Dashboard' }).click();
+  await snapshot(pharmacy, 'pharmacist-desktop-2-dashboard');
+  for (const size of reviewViewports) await noOverflow(pharmacy, size);
+  await pharmacy.setViewportSize({ width: 390, height: 844 });
+  await snapshot(pharmacy, 'pharmacist-mobile-1-claim');
+  await pharmacy.getByRole('button', { name: 'Open navigation' }).click();
+  const drawer = pharmacy.getByRole('dialog', { name: 'Pharmacist navigation' });
+  await drawer.waitFor();
+  await snapshot(pharmacy, 'pharmacist-mobile-2-drawer', null, false);
+  await drawer.getByRole('link', { name: 'Medicine Catalogue' }).click();
+  await drawer.waitFor({ state: 'hidden' });
+  await pharmacy.getByLabel('Search supported medicines').fill('missing-catalogue-product');
+  await pharmacy.getByText('No supported medicines match this search.').waitFor();
+  await pharmacy.getByLabel('Search supported medicines').fill('paracetamol');
+  await pharmacy.getByRole('list', { name: 'Supported medicines' }).getByText('Dolo 650', { exact: true }).waitFor();
+  await pharmacy.setViewportSize({ width: 1366, height: 768 });
+  await snapshot(pharmacy, 'pharmacist-desktop-5-catalogue');
+
   await scanClaim(await claimQr.getAttribute('src'));
+  await pharmacy.getByLabel('Total medicines counted').waitFor();
+  assert.equal(await pharmacy.getByText('Dolo 650', { exact: true }).count(), 0);
+  await snapshot(pharmacy, 'pharmacist-desktop-3-count');
+  await pharmacy.getByLabel('Total medicines counted').fill('1.5');
+  await pharmacy.getByRole('button', { name: 'Verify count' }).click();
+  await pharmacy.getByText('Enter a positive whole number.').waitFor();
   await pharmacy.getByLabel('Total medicines counted').fill('1');
   await pharmacy.getByRole('button', { name: 'Verify count' }).click();
   await pharmacy.getByText(/Count does not match/).waitFor();
@@ -154,19 +194,33 @@ try {
   await pharmacy.getByRole('button', { name: 'Verify count' }).click();
   const crop = pharmacy.getByRole('article').getByRole('button', { name: /Enlarge crop/ });
   const dialog = pharmacy.getByRole('dialog', { name: /Prescription crop for/ });
-  for (const width of [360, 390, 768, 1366]) {
-    await pharmacy.setViewportSize({ width, height: 900 });
+  for (const size of reviewViewports) {
+    const [width] = size;
+    await noOverflow(pharmacy, size);
     await crop.click();
     await dialog.waitFor();
+    if (width === 390) {
+      await dialog.getByRole('button', { name: 'Zoom in' }).click();
+      await dialog.getByText('125%').waitFor();
+      await dialog.getByRole('button', { name: 'Zoom out' }).click();
+    }
     if (width < 768) await dialog.getByRole('button', { name: 'Close crop' }).click();
     else await pharmacy.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     assert.equal(await crop.evaluate((button) => button === document.activeElement), true);
     assert.ok(await pharmacy.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `Review overflow at ${width}px`);
-    if (width === 360 || width === 1366) await snapshot(pharmacy, `review-${width}`);
+    if (width === 390) await snapshot(pharmacy, 'pharmacist-mobile-3-verification');
+    if (width === 1366) await snapshot(pharmacy, 'pharmacist-desktop-4-verification');
   }
+  await pharmacy.setViewportSize({ width: 1366, height: 768 });
+  await pharmacy.getByRole('combobox', { name: 'Catalogue medicine' }).fill('paracetamol');
+  await pharmacy.getByRole('option', { name: /Dolo 650/ }).click();
   const approve = pharmacy.getByRole('button', { name: 'Approve and sign' });
   const first = await enterRow({ frequency: '1-0-1', food: 'after_food', quantity: 10 });
+  const sidebar = pharmacy.getByRole('navigation', { name: 'Pharmacist workspace' });
+  await sidebar.getByRole('link', { name: 'Medicine Catalogue' }).click();
+  await pharmacy.getByRole('link', { name: 'Resume review' }).click();
+  assert.equal(await first.getByLabel('Frequency').inputValue(), '1-0-1');
   const firstConfirmation = first.getByLabel('I checked this row against the prescription');
   await first.getByLabel('Dispensed quantity').fill('9');
   await first.getByText('Shortage. 10 pills required.').waitFor();
@@ -191,6 +245,8 @@ try {
   await second.getByLabel('I checked this row against the prescription').check();
   await approve.click();
   await pharmacy.getByRole('heading', { name: 'Prescription signed' }).waitFor();
+  await pharmacy.getByRole('img', { name: 'Return QR for the patient' }).waitFor();
+  await snapshot(pharmacy, 'pharmacist-desktop-7-handoff');
   await pharmacy.setViewportSize({ width: 390, height: 900 });
   await pharmacy.getByRole('list', { name: 'Assigned medicine identities' }).getByRole('listitem').first().waitFor();
   await pharmacy.getByRole('img', { name: 'Return QR for the patient' }).waitFor();
@@ -201,19 +257,31 @@ try {
     await pharmacy.getByRole('button', { name }).click();
     assert.ok((await download).suggestedFilename().endsWith('.pdf'));
   }
-  await snapshot(pharmacy, '02-pharmacist-signed');
+  await snapshot(pharmacy, 'pharmacist-mobile-4-handoff');
   await pharmacy.getByRole('button', { name: 'New prescription' }).click();
   await pharmacy.getByRole('heading', { name: 'Claim prescription' }).waitFor();
   await patient.getByRole('region', { name: 'Waiting for next dose' }).waitFor();
   await patientScreen('Waiting for next dose');
+  await snapshot(patient, 'patient-6-signed-routine', '.patient-surface');
   elapsed('Approval and signed handoff');
 
   await pharmacy.getByRole('button', { name: 'Open demo prescription', exact: true }).click();
   await pharmacy.getByText('CONFLICT_DETECTED', { exact: true }).waitFor();
   assert.equal(await approve.isDisabled(), true);
-  await snapshot(pharmacy, '03-conflict-blocked');
+  await pharmacy.setViewportSize({ width: 1366, height: 768 });
+  await snapshot(pharmacy, 'pharmacist-desktop-6-blocked');
   await pharmacy.getByRole('button', { name: 'Reject prescription' }).click();
   await pharmacy.getByRole('heading', { name: 'Prescription rejected' }).waitFor();
+  await sidebar.getByRole('link', { name: 'Safety & Issues' }).click();
+  await pharmacy.getByRole('heading', { name: 'Safety & issues' }).waitFor();
+  await pharmacy.getByText('Rejected', { exact: true }).waitFor();
+  await sidebar.getByRole('link', { name: 'Dashboard' }).click();
+  await pharmacy.getByRole('button', { name: 'New prescription' }).click();
+  await sidebar.getByRole('link', { name: 'Dashboard' }).click();
+  const activity = pharmacy.getByRole('region', { name: 'Recent activity' });
+  await activity.getByText('Verified', { exact: true }).waitFor();
+  await activity.getByText('Rejected', { exact: true }).waitFor();
+  await snapshot(pharmacy, 'pharmacist-desktop-8-session-activity');
   elapsed('Conflict refusal');
 
   await clock.getByRole('button', { name: '+1 hour' }).click();
