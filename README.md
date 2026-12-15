@@ -92,6 +92,7 @@ See the [shared local and Adaption classifier pipeline](scripts/ai/classifier_pi
 - [x] Build the zero-text EN, TA, and HI language picker with audio previews.
 - [x] Build the camera upload screen with consent and the audio prompt.
 - [x] Show the pending claim QR without patient information and poll the prescription status.
+- [x] Keep patient handoff credentials for each prescription so signed return links can recover the matching plan in the uploading browser.
 - [x] Show the idle Sun-to-Moon arc and next-dose marker.
 - [x] Show one due card at a time with dot progress, a color and shape badge, tablet or capsule silhouettes, food icons, replay, and a large confirmation button.
 - [x] Store the signed plan and adherence log in IndexedDB. Verify the signature every time the plan loads and show the tampered state when verification fails.

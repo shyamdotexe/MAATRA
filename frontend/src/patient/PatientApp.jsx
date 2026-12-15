@@ -6,6 +6,7 @@ import { api, mockApprovedPlan, useMocks } from '../shared/api.js';
 import { isDemoClockEnabled } from '../shared/demoClock.js';
 import { createAudioPlayer, languages } from './audio/player.js';
 import { routineNow, useRoutine } from './engine/useRoutine.js';
+import { findHandoff, saveHandoff } from './engine/handoff.js';
 import EmptyScanScreen from './screens/EmptyScanScreen.jsx';
 import LanguagePicker from './screens/LanguagePicker.jsx';
 import PendingQRScreen from './screens/PendingQRScreen.jsx';
@@ -13,7 +14,6 @@ import RoutineScreen from './screens/RoutineScreen.jsx';
 import './patient.css';
 
 const languageKey = 'maatra-patient-language';
-const handoffKey = 'maatra-patient-handoff';
 const maxPhotoSize = 8 * 1024 * 1024;
 const supportedPhotos = ['image/jpeg', 'image/png', 'image/webp'];
 const barriers = {
@@ -56,20 +56,29 @@ export default function PatientApp() {
   useEffect(() => () => { upload.current?.abort(); player.dispose(); }, [player]);
   useEffect(() => {
     const rxId = new URLSearchParams(search).get('rx');
-    if (status === 'ready' && language && !routine && !returned.current && !result && !photo &&
+    if (status === 'ready' && language && !returned.current && !result && !photo &&
         rxId && /^[A-Za-z0-9_-]{1,128}$/.test(rxId)) {
       returned.current = true;
+      if (routine?.plan?.plan_id === rxId) return;
       if (useMocks) {
         setResult({ rx_id: rxId });
       } else {
         try {
-          const handoff = JSON.parse(localStorage.getItem(handoffKey));
-          if (handoff?.rx_id === rxId && typeof handoff.patient_token === 'string' && handoff.patient_token) {
-            setResult({ rx_id: rxId, patient_token: handoff.patient_token });
-          }
+          const handoff = findHandoff(localStorage, rxId);
+          if (handoff) setResult(handoff);
         } catch { /* The intact upload tab can still poll. */ }
       }
     }
+  }, [language, photo, result, routine, search, status]);
+
+  useEffect(() => {
+    if (useMocks || status !== 'ready' || !language || routine || returned.current || result || photo ||
+        new URLSearchParams(search).has('rx')) return;
+    returned.current = true;
+    try {
+      const handoff = findHandoff(localStorage);
+      if (handoff) setResult(handoff);
+    } catch { /* The patient can start another upload if storage is unavailable. */ }
   }, [language, photo, result, routine, search, status]);
 
   const say = useCallback((lang, clips, cue) => {
@@ -119,7 +128,7 @@ export default function PatientApp() {
       if (controller.signal.aborted) return;
       if (!useMocks && response.patient_token) {
         try {
-          localStorage.setItem(handoffKey, JSON.stringify({ rx_id: response.rx_id, patient_token: response.patient_token }));
+          saveHandoff(localStorage, response.rx_id, response.patient_token);
         } catch { /* The upload tab can poll using the in-memory token. */ }
       }
       setResult(response);
