@@ -42,18 +42,19 @@ export default function MedicineDatasetSearch({ writtenName, searchDataset }) {
         <input id={id} value={name} onChange={editName} minLength={3} maxLength={100} required />
         <button className="secondary-button" type="submit" disabled={status === 'loading'}>Search products</button>
       </form>
-      {status === 'loading' && <p role="status">Searching products…</p>}
-      {status === 'error' && <p role="status">Search unavailable. Check the product name and try again.</p>}
+      {status === 'loading' && <p role="status">Interpreting the name and searching products…</p>}
+      {status === 'error' && <p role="status">Medicine search is unavailable. Check your connection and try again.</p>}
       {results && <div aria-live="polite">
         {results.length ? <>
-          <p>Verify the listing against the pack. These results are for identification only.</p>
+          <p>Gemini suggested possible names. Verify each result against the prescription and pack, including its ingredients and strength.</p>
           <ul>
             {results.map((item, index) => <li key={index}>
               <strong>{item.name}</strong>
+              <div>{item.match_reason} match</div>
               <div>{[item.manufacturer, ...item.composition, item.pack_size].filter(Boolean).join(' · ')}</div>
             </li>)}
           </ul>
-        </> : <p>No matching products. Try the first words on the pack.</p>}
+        </> : <p>No matching products found. Check the prescription and try another spelling or ingredient.</p>}
       </div>}
     </details>
   );
