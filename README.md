@@ -90,6 +90,7 @@ See the [shared local and Adaption classifier pipeline](scripts/ai/classifier_pi
 - [x] Build the single-screen patient flow and signed routine preview derived from `mock_clean_approved_plan.json`.
 - [x] Play offline audio clips in sequence with tap-to-replay and distinct due and repeat chimes.
 - [x] Build the zero-text EN, TA, and HI language picker with audio previews.
+- [x] Show English, தமிழ், and हिन्दी symbols and names on the patient language picker.
 - [x] Build the camera upload screen with consent and the audio prompt.
 - [x] Show the pending claim QR without patient information and poll the prescription status.
 - [x] Show the idle Sun-to-Moon arc and next-dose marker.
