@@ -55,6 +55,8 @@ jobs:
       - name: Build APK
         working-directory: frontend/android
         run: bash gradlew --no-daemon assembleDebug
+      - name: Verify APK signature
+        run: '"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify android/app/build/outputs/apk/debug/app-debug.apk'
       - name: Name APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk "MAATRA-patient-${{ inputs.live && 'live' || 'demo' }}.apk"
       - uses: actions/upload-artifact@v7
